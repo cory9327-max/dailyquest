@@ -758,9 +758,22 @@
         <span class="hint" style="margin:0">일 (그 달에 없는 날이면 말일에 나와요)</span>
       </div>
     </div>
+    <div class="field hidden" id="onceField">
+      <label>한 번만 — 언제?</label>
+      <div class="seg" id="fOnce">
+        <button type="button" data-v="date">📅 날짜 지정</button>
+        <button type="button" data-v="any">⭐ 아무 때나</button>
+        <button type="button" data-v="due">⏳ 기한 안에</button>
+      </div>
+      <div class="hint" id="onceHint"></div>
+    </div>
     <div class="field hidden" id="dateField">
       <label>날짜</label>
       <input type="date" id="fDate">
+    </div>
+    <div class="field hidden" id="dueField">
+      <label>기한 (이 날까지)</label>
+      <input type="date" id="fDue">
     </div>
     <div class="field">
       <label>언제 할까요? (선택)</label>
@@ -1234,7 +1247,14 @@
       // a step without its own schedule can be done any day of the week/month
       return isFlexible(q) && steps.some(s=>!(s.sched&&s.sched.type)) && !doneKeyFor(q,k);
     }
-    if (t==="once") return q.date===k;
+    if (t==="once"){
+      const om=q.onceMode||"date";
+      if (om==="date") return q.date===k;
+      if ((q.start||"0000") > k) return false;
+      if (om==="due" && q.due && k>q.due) return false;
+      const fd=(ledger().firstDone||{})[q.id];
+      return !fd || fd===k;          // shows every day until it's done, then only on the day it was done
+    }
     if ((q.start||"0000") > k) return false;
     if (t==="daily") return true;
     if (t==="interval"){ const n=Math.max(1,q.every||2), d0=daysBetween(q.start||k,k); return d0>=0 && d0%n===0; }
@@ -1274,7 +1294,12 @@
       return "🔁 매주 "+[1,2,3,4,5,6,0].filter(i=>ds.includes(i)).map(i=>WD[i]).join("·");
     }
     if (t==="monthly") return q.anyDay ? "🗓 매월 한 번" : "🗓 매월 "+(q.mday||1)+"일";
-    if (t==="once") return "⭐ 한 번만";
+    if (t==="once"){
+      const om=q.onceMode||"date";
+      if (om==="any") return "⭐ 아무 때나 한 번";
+      if (om==="due") return "⏳ "+(q.due?md(q.due)+"까지":"기한 안에")+" 한 번";
+      return "⭐ 한 번만"+(q.date?" ("+md(q.date)+")":"");
+    }
     if (t==="interval") return "🔁 "+(q.every||2)+"일마다";
     if (t==="auto"){
       const sch=(q.steps||[]).filter(s=>s.sched&&s.sched.type);
@@ -1468,14 +1493,14 @@
         if (c <= Number(f.penAt||0)) extras.push({date:perEnd(f.per,pk), qid:id, pts:-Number(f.pen), kind:"pen", label:q.title+" · "+perLabel(f.per,pk)+" "+c+"회"});
         pk=perNext(f.per,pk);
       } }
-    let t=0, n=0, tParty=0; const byDay={}, gift={};
+    let t=0, n=0, tParty=0; const byDay={}, gift={}, firstDone={};
     for (const k of days){ const done=(S.days.get(k)||{}).done||{}; let x=0;
-      for (const id in done){ n++; if (held.has(k+"|"+id)) continue; const v=entryPts(done[id]); x+=v; if (done[id].pq) tParty+=v;
+      for (const id in done){ n++; if (!firstDone[id]) firstDone[id]=k; if (held.has(k+"|"+id)) continue; const v=entryPts(done[id]); x+=v; if (done[id].pq) tParty+=v;
         const gf=done[id].gf || ((S.quests.get(id)||{}).fromUid); if (gf && !done[id].pq) gift[gf]=(gift[gf]||0)+v; }
       byDay[k]=x; t+=x; }
     for (const e of extras){ t+=e.pts; byDay[e.date]=(byDay[e.date]||0)+e.pts; }
     extras.sort((a,b)=>a.date<b.date?1:-1);
-    _ledger={t, n, tParty, gift, byDay, held, extras, pending};
+    _ledger={t, n, tParty, gift, firstDone, byDay, held, extras, pending};
     return _ledger;
   }
   function freqCount(q,k){ const f=freqOf(q); if(!f) return 0; const pk=perKey(f.per,k), end=perEnd(f.per,pk); let c=0;
@@ -1599,6 +1624,12 @@
     }
     if (q.time){ const a=ampm(q.time); const tw=document.createElement("span"); tw.className="tag when"; tw.textContent="⏰ "+a.ap+" "+a.t; m.appendChild(tw); }
     else if (q.when && WHEN[q.when]){ const tw=document.createElement("span"); tw.className="tag when"; tw.textContent=WHEN[q.when][0]; m.appendChild(tw); }
+    if (kindOf(q)==="once" && (q.onceMode==="due"||q.onceMode==="any") && !isDone){
+      const tag=document.createElement("span"); tag.className="tag period";
+      if (q.onceMode==="due" && q.due){ const left=daysBetween(k,q.due); tag.textContent = left<=0 ? "⏰ 오늘까지" : "D-"+left; if (left<=1) tag.style.color="#ff9aa5"; }
+      else tag.textContent="언제든";
+      m.appendChild(tag);
+    }
     if (isFlexible(q)){
       const tag=document.createElement("span"); tag.className="tag period";
       if (q.doneKey && q.doneKey!==k){ const dd=parseKey(q.doneKey); tag.textContent=(dd.getMonth()+1)+"/"+dd.getDate()+" 완료"; }
@@ -1791,13 +1822,21 @@
     return (d.getMonth()+1)+"/"+d.getDate()+"("+WD[d.getDay()]+")"+(diff===0?" 오늘":diff===1?" 내일":"");
   }
   let otherOpen=false;
+  function onceState(q){
+    if (kindOf(q)!=="once") return null;
+    const om=q.onceMode||"date", fd=(ledger().firstDone||{})[q.id], tk=todayKey();
+    if (fd) return {done:fd};
+    if (om==="date" && q.date<tk) return {missed:q.date};
+    if (om==="due" && q.due && q.due<tk) return {expired:q.due};
+    return {open:true};
+  }
   function renderOtherQuests(shownToday){
     const box=$("otherQuests"); if(!box) return;
     const ids=new Set(shownToday.map(q=>q.id));
     const list=[...S.quests.entries()].map(([id,q])=>({id,...q}))
       .filter(q=>!ids.has(q.id))
       .filter(q=> catFilter==="all" ? true : catFilter==="none" ? !catOf(q.cat) : q.cat===catFilter)
-      .map(q=>({q, next: kindOf(q)==="once" && q.date<S.view ? null : nextOccurrence(q, addDays(S.view,1))}))
+      .map(q=>{ const os=onceState(q); return {q, os, next: os && !os.open ? null : nextOccurrence(q, addDays(S.view,1))}; })
       .sort((a,b)=>(a.next||"9999")<(b.next||"9999")?-1:1);
     box.innerHTML="";
     if (!list.length) return;
@@ -1806,11 +1845,13 @@
     head.onclick=()=>{ otherOpen=!otherOpen; render(); };
     box.appendChild(head);
     if (!otherOpen) return;
-    list.forEach(({q,next})=>{
+    list.forEach(({q,next,os})=>{
       const r=document.createElement("div"); r.className="orow";
       const t=document.createElement("span"); t.className="ot"; t.textContent=q.title;
       const s=document.createElement("span"); s.className="os"; s.textContent=scheduleText(q);
-      const n=document.createElement("span"); n.className="on"; n.textContent= next ? "다음 "+dayLabel(next) : "예정 없음";
+      const n=document.createElement("span"); n.className="on";
+      n.textContent = os && os.done ? "✓ "+md(os.done)+" 완료" : os && os.expired ? "⌛ 기한 지남" : next ? "다음 "+dayLabel(next) : "예정 없음";
+      if (os && os.expired) n.style.color="#ff9aa5";
       const w=document.createElement("span"); w.className="ow"; w.append(t,s);
       r.append(w,n); r.onclick=()=>openModal(q);
       box.appendChild(r);
@@ -2113,6 +2154,7 @@
   }
   $("stepAdd").onclick=()=>addStep();
   $("fStepOrder").onchange=()=>{ fStepOrder=$("fStepOrder").checked; };
+  let fOnce="date";
   let editing=null, fCat=null, fXp=3, fType="daily", fMode="fixed", fDays=[1], fWhen="";
   const daysBox=$("fDays");
   [1,2,3,4,5,6,0].forEach(i=>{ const b=document.createElement("button"); b.type="button"; b.dataset.v=i; b.textContent=WD[i]; daysBox.appendChild(b); });
@@ -2135,7 +2177,13 @@
     }
     $("daysField").classList.toggle("hidden",!(fType==="weekly"&&fMode==="fixed"));
     $("mdayField").classList.toggle("hidden",!(fType==="monthly"&&fMode==="fixed"));
-    $("dateField").classList.toggle("hidden",fType!=="once");
+    [...$("fOnce").children].forEach(b=>b.classList.toggle("on",b.dataset.v===fOnce));
+    $("onceField").classList.toggle("hidden",fType!=="once");
+    $("dateField").classList.toggle("hidden",!(fType==="once" && fOnce==="date"));
+    $("dueField").classList.toggle("hidden",!(fType==="once" && fOnce==="due"));
+    $("onceHint").textContent = fOnce==="any" ? "날짜 상관없이 매일 목록에 나오고, 한 번 하면 끝나요."
+      : fOnce==="due" ? "오늘부터 기한까지 매일 목록에 나오고(D-day 표시), 그 안에 한 번 하면 끝나요. 기한이 지나면 사라지고 '기한 지남'으로 남아요."
+      : "정한 날짜에만 나와요.";
     $("intField").classList.toggle("hidden",fType!=="interval");
     if ($("freqField")) $("freqField").classList.toggle("hidden", fType==="once");
     $("autoField").classList.toggle("hidden",fType!=="auto");
@@ -2155,6 +2203,7 @@
   $("fBonusGo").onclick=goSettings;
   $("eBonusGo").onclick=goSettings;
   $("fXpPresets").onclick=e=>{ const b=e.target.closest("button"); if(b&&b.dataset.v){ fXp=Number(b.dataset.v); syncSeg(); } };
+  $("fOnce").onclick=e=>{ const b=e.target.closest("button"); if(b){ fOnce=b.dataset.v; syncSeg(); } };
   $("fType").onclick=e=>{ if(e.target.dataset.v){ fType=e.target.dataset.v; syncSeg(); } };
   $("fMode").onclick=e=>{ if(e.target.dataset.v){ fMode=e.target.dataset.v; syncSeg(); } };
   daysBox.onclick=e=>{ const v=e.target.dataset.v; if(v===undefined) return; const n=+v; fDays = fDays.includes(n)? fDays.filter(x=>x!==n) : [...fDays,n].sort(); syncSeg(); };
@@ -2185,6 +2234,8 @@
     fDays = q&&q.days&&q.days.length ? [...q.days] : [vd.getDay()];
     $("fMday").value = q&&q.mday ? q.mday : vd.getDate();
     $("fDate").value = q&&q.date ? q.date : S.view;
+    fOnce = q && q.onceMode ? q.onceMode : "date";
+    $("fDue").value = q&&q.due ? q.due : addDays(S.view<todayKey()?todayKey():S.view, 7);
     $("fEvery").value = q&&q.every ? q.every : 3;
     $("fStart").value = q&&q.start ? q.start : S.view;
     fWhen = q ? (q.time ? "time" : (q.when||"")) : "";
@@ -2245,7 +2296,13 @@
     else if (fWhen) data.when=fWhen;
     if ($("newCatName").value.trim()) addFromModal();
     if (fCat && S.cats.has(fCat)) data.cat=fCat;
-    if (fType==="once") data.date = $("fDate").value || S.view;
+    if (fType==="once"){
+      if (fOnce==="date") data.date = $("fDate").value || S.view;
+      else {
+        data.onceMode=fOnce; data.start = old&&old.start&&old.type==="once"&&old.onceMode===fOnce ? old.start : startKey();
+        if (fOnce==="due"){ const d=$("fDue").value; if (!d){ toast("기한 날짜를 골라주세요"); return; } if (d<data.start){ toast("기한이 시작일보다 빨라요"); return; } data.due=d; }
+      }
+    }
     else {
       data.start = old&&old.start ? old.start : startKey();
       if (fType==="interval"){
@@ -3640,7 +3697,7 @@
   function shareQuestList(gid){
     const tk=todayKey(), todays=new Map(questsFor(tk).map(q=>[q.id,q]));
     return [...S.quests.entries()].map(([id,q0])=>({id,...q0}))
-      .filter(q=> !(kindOf(q)==="once" && q.date<tk) && !hiddenIn(q,gid))
+      .filter(q=>{ const os=onceState(q); return !(os && !os.open) && !hiddenIn(q,gid); })
       .map(q=>{
         const o={t:q.title, p:pts(q), sched:scheduleText(q)}; const c=catOf(q.cat); if (c) o.cat=c.name;
         if (q.time) o.when=ampm(q.time).ap+" "+ampm(q.time).t; else if (q.when && WHEN[q.when]) o.when=WHEN[q.when][0];
